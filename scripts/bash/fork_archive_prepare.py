@@ -97,7 +97,8 @@ for i,((rootpk,rootslug),members) in enumerate(groups.items(),1):
             raise RuntimeError('Archive uses $BITBUCKET_HOME but BITBUCKET_HOME is not configured')
         remote = remote.replace('$BITBUCKET_HOME', home, 1)
     host = os.getenv('BBS_ARCHIVE_DOWNLOAD_HOST') or urllib.parse.urlparse(base).hostname
-    sshuser=os.environ['SSH_USER']; port=os.getenv('BBS_SSH_PORT','22')
+    sshuser = os.environ['SSH_USER']
+    port = os.getenv('BBS_SSH_PORT') or '22'
     key=os.getenv('SSH_PRIVATE_KEY_PATH','')
     if not key:
         value=os.getenv('SSH_PRIVATE_KEY','')
