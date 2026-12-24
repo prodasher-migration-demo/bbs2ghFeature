@@ -105,7 +105,7 @@ for i,((rootpk,rootslug),members) in enumerate(groups.items(),1):
         if 'PRIVATE KEY' not in value: raise RuntimeError('Provide SSH_PRIVATE_KEY contents or SSH_PRIVATE_KEY_PATH')
         keyfile=folder/'.poc-key'; keyfile.write_text(value+'\n'); keyfile.chmod(0o600); key=str(keyfile)
     target=folder/f'hierarchy-{i}.tar'
-    cmd=['scp','-P',port,'-i',key,'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',f'{sshuser}@{host}:{remote}',str(target)]
+    cmd = ['scp','-P', port,'-i', key,'-o', 'BatchMode=yes','-o', 'StrictHostKeyChecking=no','-o', 'UserKnownHostsFile=/dev/null',f'{sshuser}@{host}:{remote}',str(target)]
     subprocess.run(cmd,check=True)
     if not target.is_file() or target.stat().st_size==0: raise RuntimeError('Downloaded archive is empty')
     for pk,slug in members: manifest.append((pk,slug,str(target)))
