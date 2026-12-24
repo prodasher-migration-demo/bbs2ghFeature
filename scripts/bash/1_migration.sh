@@ -458,7 +458,7 @@ migrate_repository() {
           return 1
         fi
         if [[ -n "$archive_path" ]]; then FORK_ARCHIVE_ARGS=(--archive-path "$archive_path" --keep-archive); fi
-        printf '[INFO] Reusing hierarchy archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
+        printf '[INFO] Archive selection for %s/%s\n' "$projectKey" "$bbsRepoSlug"
       fi
     while :; do
       log_lines=$(wc -l < "${log_file}")
@@ -476,7 +476,7 @@ migrate_repository() {
         --ssh-user "${SSH_USER}" \
         --ssh-private-key "${resolvedKey}" \
         --target-api-url "${TARGET_API_URL}" \
-        --target-repo-visibility "${gh_repo_visibility}"
+        --target-repo-visibility "${gh_repo_visibility}" >> "${log_file}" 2>&1 || true
 
       # Only this attempt's output decides whether to retry.
       if ! tail -n +"$((log_lines + 1))" "${log_file}" \
@@ -784,6 +784,10 @@ done < "${CSV_PATH}"
       --csv "$FORK_ELIGIBLE_CSV" --manifest "$FORK_ARCHIVE_MANIFEST" \
       --archive-dir "${PWD}/fork-archives" --from-group-file "$FORK_GROUP_FILE"
     echo "[INFO] Shared archives prepared; importing CSV-selected repos only"
+    cleanup_fork_archives() {
+      if [[ -d "${PWD}/fork-archives" ]]; then rm -rf -- "${PWD}/fork-archives"; fi
+    }
+    trap cleanup_fork_archives EXIT
   fi
 ############################################
 # Initialize output CSV with Pending
