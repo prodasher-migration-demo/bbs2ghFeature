@@ -452,28 +452,23 @@ migrate_repository() {
       local -a FORK_ARCHIVE_ARGS=()
       if [[ "$REUSE_FORK_ARCHIVES" == "true" ]]; then
         local archive_path
-        printf '[DEBUG] Manifest: %s\n' "$FORK_ARCHIVE_MANIFEST"
-        printf '[DEBUG] Looking up: %s/%s\n' "$projectKey" "$bbsRepoSlug"
-        awk -F '\t' '{printf "[DEBUG] Manifest row: %s/%s\n", $1, $2}' "$FORK_ARCHIVE_MANIFEST"
         archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {sub(/\r$/, "", $3); print $3; exit}' "$FORK_ARCHIVE_MANIFEST")"
-        # Temporary diagnostics
-        printf '[DEBUG] Archive path: <%s>\n' "$archive_path"
         if [[ -n "$archive_path" ]]; then
-           if [[ -s "$archive_path" ]]; then
-              printf '[DEBUG] Archive file exists and is nonempty\n'
-           else
-              printf '[DEBUG] Archive file missing or empty\n'
-           fi
-       else
-        printf '[DEBUG] Archive lookup returned empty path\n'
-       fi
-        if [[ -n "$archive_path" && ! -s "$archive_path" ]]; then
-          printf '[ERROR] No prepared archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
-          return 1
+          if [[ ! -s "$archive_path" ]]; then
+            printf '[ERROR] Prepared archive missing or empty for %s/%s: %s\n' "$projectKey" "$bbsRepoSlug" "$archive_path"
+            return 1
+          fi
+          FORK_ARCHIVE_ARGS=(--archive-path "$archive_path" --keep-archive)
+          printf '[INFO] Reusing hierarchy archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
         fi
-        if [[ -n "$archive_path" ]]; then FORK_ARCHIVE_ARGS=(--archive-path "$archive_path" --keep-archive); fi
-        printf '[INFO] Archive selection for %s/%s\n' "$projectKey" "$bbsRepoSlug"
       fi
+    # SSH download flags are incompatible with --archive-path. Keep original flags otherwise.
+    local -a SSH_DOWNLOAD_ARGS=()
+    local -a SSH_EXTRA_ARGS=()
+    if (( ${#FORK_ARCHIVE_ARGS[@]} == 0 )); then
+      SSH_DOWNLOAD_ARGS=(--ssh-user "$SSH_USER" --ssh-private-key "$resolvedKey")
+      SSH_EXTRA_ARGS=("${BBS_SSH_EXTRA_ARGS[@]}")
+    fi
     while :; do
       log_lines=$(wc -l < "${log_file}")
       gh bbs2gh migrate-repo \
@@ -486,11 +481,10 @@ migrate_repository() {
         "${STORAGE_ARGS[@]}" \
         ${BBS_TLS_ARGS[@]+"${BBS_TLS_ARGS[@]}"} \
         ${BBS_SHARED_HOME_ARGS[@]+"${BBS_SHARED_HOME_ARGS[@]}"} \
-        ${BBS_SSH_EXTRA_ARGS[@]+"${BBS_SSH_EXTRA_ARGS[@]}"} \
-        --ssh-user "${SSH_USER}" \
-        --ssh-private-key "${resolvedKey}" \
+        "${SSH_EXTRA_ARGS[@]}" \
+        "${SSH_DOWNLOAD_ARGS[@]}" \
         --target-api-url "${TARGET_API_URL}" \
-        --target-repo-visibility "${gh_repo_visibility}" >> "${log_file}" 2>&1 || true
+        --target-repo-visibility "${gh_repo_visibility}"
 
       # Only this attempt's output decides whether to retry.
       if ! tail -n +"$((log_lines + 1))" "${log_file}" \
@@ -786,7 +780,6 @@ done < "${CSV_PATH}"
     gh bbs2gh migrate-repo --help | grep -q -- '--archive-path' || { echo "[ERROR] CLI lacks --archive-path"; exit 1; }
     gh bbs2gh migrate-repo --help | grep -q -- '--keep-archive' || { echo "[ERROR] CLI lacks --keep-archive"; exit 1; }
     FORK_ARCHIVE_MANIFEST="${PWD}/fork-archive-manifest.tsv"
-    [[ -s "${FORK_GROUP_FILE:-}" ]] || { echo "[ERROR] Missing precheck fork grouping artifact"; exit 1; }
     echo "[INFO] Preparing shared fork hierarchy archives (experimental)"
     FORK_ELIGIBLE_CSV="${PWD}/fork-eligible.csv"
     echo 'project-key,project-name,repo,github_org,github_repo,gh_repo_visibility' > "$FORK_ELIGIBLE_CSV"
@@ -796,12 +789,8 @@ done < "${CSV_PATH}"
     done
     python3 "${FORK_ARCHIVE_HELPER:-${GITHUB_WORKSPACE:-.}/scripts/bash/fork_archive_prepare.py}" \
       --csv "$FORK_ELIGIBLE_CSV" --manifest "$FORK_ARCHIVE_MANIFEST" \
-      --archive-dir "${PWD}/fork-archives" --from-group-file "$FORK_GROUP_FILE"
+      --archive-dir "${PWD}/fork-archives"
     echo "[INFO] Shared archives prepared; importing CSV-selected repos only"
-    cleanup_fork_archives() {
-      if [[ -d "${PWD}/fork-archives" ]]; then rm -rf -- "${PWD}/fork-archives"; fi
-    }
-    trap cleanup_fork_archives EXIT
   fi
 ############################################
 # Initialize output CSV with Pending
@@ -984,5 +973,3 @@ else
   done
   exit 0
 fi
-
-# Archive cleanup is intentionally performed after all background imports complete.
