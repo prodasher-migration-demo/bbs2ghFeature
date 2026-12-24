@@ -449,12 +449,24 @@ migrate_repository() {
     # (jobs from other runs or other users count too). That refusal happens before anything is
     # exported or created on GitHub, so the repo waits and tries again.
     local attempt=0 log_lines
+      local -a FORK_ARCHIVE_ARGS=()
+      if [[ "$REUSE_FORK_ARCHIVES" == "true" && -s "$FORK_ARCHIVE_MANIFEST" ]]; then
+        local archive_path
+        archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {print $3}' "$FORK_ARCHIVE_MANIFEST")"
+        if [[ -n "$archive_path" && ! -s "$archive_path" ]]; then
+          printf '[ERROR] No prepared archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
+          return 1
+        fi
+        if [[ -n "$archive_path" ]]; then FORK_ARCHIVE_ARGS=(--archive-path "$archive_path" --keep-archive); fi
+        printf '[INFO] Reusing hierarchy archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
+      fi
     while :; do
       log_lines=$(wc -l < "${log_file}")
       gh bbs2gh migrate-repo \
         --bbs-server-url "${BBS_BASE_URL}" \
         --bbs-project "${projectKey}" \
         --bbs-repo "${bbsRepoSlug}" \
+        ${FORK_ARCHIVE_ARGS[@]+"${FORK_ARCHIVE_ARGS[@]}"} \
         --github-org "${github_org}" \
         --github-repo "${github_repo}" \
         "${STORAGE_ARGS[@]}" \
@@ -751,6 +763,28 @@ while IFS= read -r line; do
   QUEUE+=("${projectKey}	${projectName}	${repoSlug}	${github_org}	${github_repo}	${gh_repo_visibility}")
 done < "${CSV_PATH}"
 
+  # Experimental shared hierarchy archive mode. Default is disabled.
+  REUSE_FORK_ARCHIVES="${REUSE_FORK_ARCHIVES:-false}"
+  FORK_ARCHIVE_MANIFEST=""
+  if [[ "$REUSE_FORK_ARCHIVES" == "true" ]]; then
+    command -v python3 >/dev/null || { echo "[ERROR] python3 required"; exit 1; }
+    command -v scp >/dev/null || { echo "[ERROR] scp required"; exit 1; }
+    gh bbs2gh migrate-repo --help | grep -q -- '--archive-path' || { echo "[ERROR] CLI lacks --archive-path"; exit 1; }
+    gh bbs2gh migrate-repo --help | grep -q -- '--keep-archive' || { echo "[ERROR] CLI lacks --keep-archive"; exit 1; }
+    FORK_ARCHIVE_MANIFEST="${PWD}/fork-archive-manifest.tsv"
+    [[ -s "${FORK_GROUP_FILE:-}" ]] || { echo "[ERROR] Missing precheck fork grouping artifact"; exit 1; }
+    echo "[INFO] Preparing shared fork hierarchy archives (experimental)"
+    FORK_ELIGIBLE_CSV="${PWD}/fork-eligible.csv"
+    echo 'project-key,project-name,repo,github_org,github_repo,gh_repo_visibility' > "$FORK_ELIGIBLE_CSV"
+    for entry in "${QUEUE[@]}"; do
+      IFS=$'\t' read -r ep en er eo eg ev <<< "$entry"
+      printf '%s,%s,%s,%s,%s,%s\n' "$ep" "$en" "$er" "$eo" "$eg" "$ev" >> "$FORK_ELIGIBLE_CSV"
+    done
+    python3 "${FORK_ARCHIVE_HELPER:-${GITHUB_WORKSPACE:-.}/scripts/bash/fork_archive_prepare.py}" \
+      --csv "$FORK_ELIGIBLE_CSV" --manifest "$FORK_ARCHIVE_MANIFEST" \
+      --archive-dir "${PWD}/fork-archives" --from-group-file "$FORK_GROUP_FILE"
+    echo "[INFO] Shared archives prepared; importing CSV-selected repos only"
+  fi
 ############################################
 # Initialize output CSV with Pending
 ############################################
@@ -932,3 +966,5 @@ else
   done
   exit 0
 fi
+
+# Archive cleanup is intentionally performed after all background imports complete.
