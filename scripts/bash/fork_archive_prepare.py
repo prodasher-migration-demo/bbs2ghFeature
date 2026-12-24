@@ -8,8 +8,9 @@ p=argparse.ArgumentParser()
 p.add_argument('--csv',required=True); p.add_argument('--manifest'); p.add_argument('--archive-dir'); p.add_argument('--discover-only',action='store_true'); p.add_argument('--group-file'); p.add_argument('--from-group-file')
 a=p.parse_args()
 base=os.environ['BBS_BASE_URL'].rstrip('/')
-user=os.environ['BBS_USERNAME']; password=os.environ['BBS_PASSWORD']
 pat=os.getenv('BBS_PAT','')
+user=os.getenv('BBS_USERNAME',''); password=os.getenv('BBS_PASSWORD','')
+if not pat and (not user or not password): raise SystemExit('Provide BBS_PAT or BBS_USERNAME/BBS_PASSWORD')
 headers={'Authorization': 'Bearer '+pat if pat else 'Basic '+base64.b64encode((user+':'+password).encode()).decode()}
 ctx=None
 if os.getenv('BBS_DISABLE_SSL_VERIFY','').lower() in ('true','1','yes'):
@@ -40,7 +41,9 @@ if a.from_group_file:
             groups.setdefault((rootpk,rootslug),[]).append((pk,slug))
     selected={(r['project-key'],r['repo']) for r in rows}
     recorded={member for members in groups.values() for member in members}
-    if selected != recorded: raise RuntimeError('Precheck group file does not match current selected CSV; rerun prechecks')
+    if not selected.issubset(recorded): raise RuntimeError('Precheck grouping missing selected repositories; rerun prechecks')
+    groups={root:[m for m in members if m in selected] for root,members in groups.items()}
+    groups={root:members for root,members in groups.items() if members}
 else:
     for row in rows:
         pk,slug=row['project-key'],row['repo']
@@ -65,6 +68,7 @@ for i,((rootpk,rootslug),members) in enumerate(groups.items(),1):
     print(f'[INFO] Exporting hierarchy {i}/{len(groups)} root {rootpk}/{rootslug}',flush=True)
     cmd=['gh','bbs2gh','migrate-repo','--bbs-server-url',base,'--bbs-project',rootpk,'--bbs-repo',rootslug]
     if os.getenv('BBS_DISABLE_SSL_VERIFY','').lower() in ('true','1','yes'): cmd+=['--no-ssl-verify']
+    if os.getenv('BBS_SHARED_HOME'): cmd += ['--bbs-shared-home',os.environ['BBS_SHARED_HOME']]
     result=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     # Avoid logging raw command output: it may contain customer data or signed URLs.
     if result.returncode: raise RuntimeError(f'Export failed for {rootpk}/{rootslug}; exit {result.returncode}')
