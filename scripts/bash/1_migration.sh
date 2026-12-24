@@ -456,6 +456,17 @@ migrate_repository() {
         printf '[DEBUG] Looking up: %s/%s\n' "$projectKey" "$bbsRepoSlug"
         awk -F '\t' '{printf "[DEBUG] Manifest row: %s/%s\n", $1, $2}' "$FORK_ARCHIVE_MANIFEST"
         archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {print $3}' "$FORK_ARCHIVE_MANIFEST")"
+        # Temporary diagnostics
+        printf '[DEBUG] Archive path: <%s>\n' "$archive_path"
+        if [[ -n "$archive_path" ]]; then
+           if [[ -s "$archive_path" ]]; then
+              printf '[DEBUG] Archive file exists and is nonempty\n'
+           else
+              printf '[DEBUG] Archive file missing or empty\n'
+           fi
+       else
+        printf '[DEBUG] Archive lookup returned empty path\n'
+       fi
         if [[ -n "$archive_path" && ! -s "$archive_path" ]]; then
           printf '[ERROR] No prepared archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
           return 1
