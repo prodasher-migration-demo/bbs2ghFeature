@@ -173,7 +173,7 @@ jobs:
       - name: Run prechecks (0_prechecks.sh)
         shell: bash
         env:
-          REUSE_FORK_ARCHIVES: ${{ inputs.reuse_fork_archives && 'true' || 'false' }}
+          REUSE_FORK_ARCHIVES: ${{ vars.REUSE_FORK_ARCHIVES || 'false' }}
           BBS_BASE_URL: ${{ needs.config.outputs.bbs_base_url }}
           BBS_PAT: ${{ secrets.BBS_PAT }}
           BBS_AUTH_TYPE: ${{ vars.BBS_AUTH_TYPE }}
