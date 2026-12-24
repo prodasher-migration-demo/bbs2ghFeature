@@ -455,7 +455,7 @@ migrate_repository() {
         printf '[DEBUG] Manifest: %s\n' "$FORK_ARCHIVE_MANIFEST"
         printf '[DEBUG] Looking up: %s/%s\n' "$projectKey" "$bbsRepoSlug"
         awk -F '\t' '{printf "[DEBUG] Manifest row: %s/%s\n", $1, $2}' "$FORK_ARCHIVE_MANIFEST"
-        archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {print $3}' "$FORK_ARCHIVE_MANIFEST")"
+        archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {sub(/\r$/, "", $3); print $3; exit}' "$FORK_ARCHIVE_MANIFEST")"
         # Temporary diagnostics
         printf '[DEBUG] Archive path: <%s>\n' "$archive_path"
         if [[ -n "$archive_path" ]]; then
