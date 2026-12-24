@@ -1,2 +1,5 @@
 project-key,project-name,repo,github_org,github_repo,gh_repo_visibility
-BBSMIG,bbs-migration-demo,Maven Hello World,prodasher-migration-demo,MavenHelloWorldNew,private
+BBSMIG,BBS Migration Demo,solar-system-b,prodasher-migration-demo,solar-system-b-fork-poc,private
+BBSMIG,BBS Migration Demo,solar-system-c,prodasher-migration-demo,solar-system-c-fork-poc,private
+BBSMIG,BBS Migration Demo,solar-system-d,prodasher-migration-demo,solar-system-d-fork-poc,private
+BBSMIG,BBS Migration Demo,solar-system-e,prodasher-migration-demo,solar-system-e-fork-poc,private
