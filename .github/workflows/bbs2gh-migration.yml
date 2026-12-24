@@ -482,7 +482,7 @@ jobs:
           fi
 
       - name: Download fork grouping from prechecks (opt-in)
-        if: ${{ inputs.reuse_fork_archives == true || inputs.reuse_fork_archives == 'true' }}
+        if: ${{ vars.REUSE_FORK_ARCHIVES == 'true' }}
         uses: actions/download-artifact@v8
         with:
           name: bbs-prechecks-${{ github.run_id }}
