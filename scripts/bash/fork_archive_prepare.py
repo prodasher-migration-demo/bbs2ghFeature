@@ -70,15 +70,12 @@ for i,((rootpk,rootslug),members) in enumerate(groups.items(),1):
     if os.getenv('BBS_DISABLE_SSL_VERIFY','').lower() in ('true','1','yes'): cmd+=['--no-ssl-verify']
     if os.getenv('BBS_SHARED_HOME'): cmd += ['--bbs-shared-home',os.environ['BBS_SHARED_HOME']]
     result=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-    # Avoid logging raw command output: it may contain customer data or signed URLs.
     if result.returncode: raise RuntimeError(f'Export failed for {rootpk}/{rootslug}; exit {result.returncode}')
-    # Capture a normal absolute Unix archive path, or a path with a shared-home variable.
     matches = re.findall(
-        r'(?:/[^\s\'"]*|\$BITBUCKET_SHARED_HOME|\$BITBUCKET_HOME/shared)/data/migration/export/Bitbucket_export_\d+\.tar',
+        r'(?:/[^\s\'\"]*|\$BITBUCKET_SHARED_HOME|\$BITBUCKET_HOME/shared)/data/migration/export/Bitbucket_export_\d+\.tar',
         result.stdout
     )
     if not matches:
-        # Do not print raw CLI output: it may contain signed URLs or secrets.
         print('[DEBUG] Archive path not recognized. Sanitized export-related messages:', flush=True)
         for line in result.stdout.splitlines():
             if 'archive' in line.lower() or 'export' in line.lower():
@@ -87,16 +84,19 @@ for i,((rootpk,rootslug),members) in enumerate(groups.items(),1):
                 line = re.sub(r'/(?:[^\s]+/)*Bitbucket_export_\d+\.tar', '[ARCHIVE PATH redacted]', line)
                 print(line[:250], flush=True)
         raise RuntimeError(f'Export returned success but archive path not recognized for {rootpk}/{rootslug}')
-    remote=matches[-1]
+    remote = matches[-1]
     if remote.startswith('$BITBUCKET_SHARED_HOME'):
-        shared=os.getenv('BBS_SHARED_HOME','')
-        if not shared: raise RuntimeError('Archive uses $BITBUCKET_SHARED_HOME; set BBS_SHARED_HOME to verified remote shared home')
-        remote=remote.replace('$BITBUCKET_SHARED_HOME',shared,1)
+        shared = (
+            os.getenv('BBS_SHARED_HOME')
+            or '/var/atlassian/application-data/bitbucket/shared'
+        )
+        remote = remote.replace('$BITBUCKET_SHARED_HOME', shared, 1)
     elif remote.startswith('$BITBUCKET_HOME'):
-        home=os.getenv('BITBUCKET_HOME','')
-        if not home: raise RuntimeError('Archive uses $BITBUCKET_HOME; set BBS_SHARED_HOME to verified remote shared home')
-        remote=remote.replace('$BITBUCKET_HOME',home,1)
-    host=os.getenv('BBS_ARCHIVE_DOWNLOAD_HOST') or urllib.parse.urlparse(base).hostname
+        home = os.getenv('BITBUCKET_HOME')
+        if not home:
+            raise RuntimeError('Archive uses $BITBUCKET_HOME but BITBUCKET_HOME is not configured')
+        remote = remote.replace('$BITBUCKET_HOME', home, 1)
+    host = os.getenv('BBS_ARCHIVE_DOWNLOAD_HOST') or urllib.parse.urlparse(base).hostname
     sshuser=os.environ['SSH_USER']; port=os.getenv('BBS_SSH_PORT','22')
     key=os.getenv('SSH_PRIVATE_KEY_PATH','')
     if not key:
