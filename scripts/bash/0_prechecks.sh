@@ -526,3 +526,14 @@ elif (( LARGE_FILE_REPO_TOTAL > 0 )); then
 else
   echo -e "\n\033[32mAll repos are ready to migrate.\033[0m\n"
 fi
+
+# Optional fork hierarchy discovery: runs after the original prechecks succeed.
+if [[ "${REUSE_FORK_ARCHIVES:-false}" == "true" ]]; then
+  python3 "${GITHUB_WORKSPACE:-.}/scripts/bash/fork_archive_prepare.py" \
+    --csv "${GITHUB_WORKSPACE:-.}/repos.csv" --discover-only \
+    --group-file "${GITHUB_WORKSPACE:-.}/fork-hierarchy-groups.tsv" \
+    > "${GITHUB_WORKSPACE:-.}/fork-hierarchy-summary.md"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    cat "${GITHUB_WORKSPACE:-.}/fork-hierarchy-summary.md" >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi
