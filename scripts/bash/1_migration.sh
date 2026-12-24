@@ -450,8 +450,11 @@ migrate_repository() {
     # exported or created on GitHub, so the repo waits and tries again.
     local attempt=0 log_lines
       local -a FORK_ARCHIVE_ARGS=()
-      if [[ "$REUSE_FORK_ARCHIVES" == "true" && -s "$FORK_ARCHIVE_MANIFEST" ]]; then
+      if [[ "$REUSE_FORK_ARCHIVES" == "true" ]]; then
         local archive_path
+        printf '[DEBUG] Manifest: %s\n' "$FORK_ARCHIVE_MANIFEST"
+        printf '[DEBUG] Looking up: %s/%s\n' "$projectKey" "$bbsRepoSlug"
+        awk -F '\t' '{printf "[DEBUG] Manifest row: %s/%s\n", $1, $2}' "$FORK_ARCHIVE_MANIFEST"
         archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {print $3}' "$FORK_ARCHIVE_MANIFEST")"
         if [[ -n "$archive_path" && ! -s "$archive_path" ]]; then
           printf '[ERROR] No prepared archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
