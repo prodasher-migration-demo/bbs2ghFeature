@@ -416,6 +416,7 @@ is_key_encrypted() {
 ############################################
 # Migration function (no console noise)
 ############################################
+QUEUE_ONLY_POC="${QUEUE_ONLY_POC:-false}"
 migrate_repository() {
   local projectKey="$1" projectName="$2" bbsRepoSlug="$3"
   local github_org="$4" github_repo="$5" gh_repo_visibility="$6"
@@ -448,43 +449,26 @@ migrate_repository() {
     # Bitbucket refuses to start an export while its concurrent migration job limit is reached
     # (jobs from other runs or other users count too). That refusal happens before anything is
     # exported or created on GitHub, so the repo waits and tries again.
+    local -a queue_flag=()
+    if [[ "$QUEUE_ONLY_POC" == "true" ]]; then queue_flag=(--queue-only); fi
     local attempt=0 log_lines
-      local -a FORK_ARCHIVE_ARGS=()
-      if [[ "$REUSE_FORK_ARCHIVES" == "true" ]]; then
-        local archive_path
-        archive_path="$(awk -F '\t' -v p="$projectKey" -v r="$bbsRepoSlug" '$1==p && $2==r {sub(/\r$/, "", $3); print $3; exit}' "$FORK_ARCHIVE_MANIFEST")"
-        if [[ -n "$archive_path" ]]; then
-          if [[ ! -s "$archive_path" ]]; then
-            printf '[ERROR] Prepared archive missing or empty for %s/%s: %s\n' "$projectKey" "$bbsRepoSlug" "$archive_path"
-            return 1
-          fi
-          FORK_ARCHIVE_ARGS=(--archive-path "$archive_path" --keep-archive)
-          printf '[INFO] Reusing hierarchy archive for %s/%s\n' "$projectKey" "$bbsRepoSlug"
-        fi
-      fi
-    # SSH download flags are incompatible with --archive-path. Keep original flags otherwise.
-    local -a SSH_DOWNLOAD_ARGS=()
-    local -a SSH_EXTRA_ARGS=()
-    if (( ${#FORK_ARCHIVE_ARGS[@]} == 0 )); then
-      SSH_DOWNLOAD_ARGS=(--ssh-user "$SSH_USER" --ssh-private-key "$resolvedKey")
-      SSH_EXTRA_ARGS=("${BBS_SSH_EXTRA_ARGS[@]}")
-    fi
     while :; do
       log_lines=$(wc -l < "${log_file}")
       gh bbs2gh migrate-repo \
         --bbs-server-url "${BBS_BASE_URL}" \
         --bbs-project "${projectKey}" \
         --bbs-repo "${bbsRepoSlug}" \
-        ${FORK_ARCHIVE_ARGS[@]+"${FORK_ARCHIVE_ARGS[@]}"} \
         --github-org "${github_org}" \
         --github-repo "${github_repo}" \
         "${STORAGE_ARGS[@]}" \
         ${BBS_TLS_ARGS[@]+"${BBS_TLS_ARGS[@]}"} \
         ${BBS_SHARED_HOME_ARGS[@]+"${BBS_SHARED_HOME_ARGS[@]}"} \
-        "${SSH_EXTRA_ARGS[@]}" \
-        "${SSH_DOWNLOAD_ARGS[@]}" \
+        ${BBS_SSH_EXTRA_ARGS[@]+"${BBS_SSH_EXTRA_ARGS[@]}"} \
+        --ssh-user "${SSH_USER}" \
+        --ssh-private-key "${resolvedKey}" \
         --target-api-url "${TARGET_API_URL}" \
-        --target-repo-visibility "${gh_repo_visibility}"
+        --target-repo-visibility "${gh_repo_visibility}" \
+        "${queue_flag[@]}"
 
       # Only this attempt's output decides whether to retry.
       if ! tail -n +"$((log_lines + 1))" "${log_file}" \
@@ -506,6 +490,17 @@ migrate_repository() {
     if grep -q "No operation will be performed" "${log_file}"; then
       printf '[%s] [FAILED] No operation performed - repository may already exist or migration was skipped\n' "$(date)"
       return 1
+    fi
+    if [[ "$QUEUE_ONLY_POC" == "true" ]]; then
+      local mid
+      mid=$(grep -Eo 'RM_[A-Za-z0-9_-]+' "${log_file}" | tail -n 1 || true)
+      if [[ -z "$mid" ]]; then
+        printf '[%s] [ERROR] Queue output did not contain an RM_ migration ID\n' "$(date)"
+        return 1
+      fi
+      printf '%s\n' "$mid" > "${log_file}.migration_id"
+      printf '[%s] [QUEUED] Migration ID %s (final result pending)\n' "$(date)" "$mid"
+      return 0
     fi
     if ! grep -q "State: SUCCEEDED" "${log_file}"; then
       printf '[%s] [FAILED] Migration did not reach SUCCEEDED state\n' "$(date)"
@@ -529,6 +524,9 @@ declare -A JOB_LASTLEN=()  # pid -> last printed length
 
 QUEUE=()
 MIGRATED=()
+QUEUED_ITEMS=()
+QUEUED_LOGS=()
+QUEUED_IDS=()
 FAILED=()
 SKIPPED_LARGE=()
 SKIPPED_LFS=()
@@ -771,27 +769,6 @@ while IFS= read -r line; do
   QUEUE+=("${projectKey}	${projectName}	${repoSlug}	${github_org}	${github_repo}	${gh_repo_visibility}")
 done < "${CSV_PATH}"
 
-  # Experimental shared hierarchy archive mode. Default is disabled.
-  REUSE_FORK_ARCHIVES="${REUSE_FORK_ARCHIVES:-false}"
-  FORK_ARCHIVE_MANIFEST=""
-  if [[ "$REUSE_FORK_ARCHIVES" == "true" ]]; then
-    command -v python3 >/dev/null || { echo "[ERROR] python3 required"; exit 1; }
-    command -v scp >/dev/null || { echo "[ERROR] scp required"; exit 1; }
-    gh bbs2gh migrate-repo --help | grep -q -- '--archive-path' || { echo "[ERROR] CLI lacks --archive-path"; exit 1; }
-    gh bbs2gh migrate-repo --help | grep -q -- '--keep-archive' || { echo "[ERROR] CLI lacks --keep-archive"; exit 1; }
-    FORK_ARCHIVE_MANIFEST="${PWD}/fork-archive-manifest.tsv"
-    echo "[INFO] Preparing shared fork hierarchy archives (experimental)"
-    FORK_ELIGIBLE_CSV="${PWD}/fork-eligible.csv"
-    echo 'project-key,project-name,repo,github_org,github_repo,gh_repo_visibility' > "$FORK_ELIGIBLE_CSV"
-    for entry in "${QUEUE[@]}"; do
-      IFS=$'\t' read -r ep en er eo eg ev <<< "$entry"
-      printf '%s,%s,%s,%s,%s,%s\n' "$ep" "$en" "$er" "$eo" "$eg" "$ev" >> "$FORK_ELIGIBLE_CSV"
-    done
-    python3 "${FORK_ARCHIVE_HELPER:-${GITHUB_WORKSPACE:-.}/scripts/bash/fork_archive_prepare.py}" \
-      --csv "$FORK_ELIGIBLE_CSV" --manifest "$FORK_ARCHIVE_MANIFEST" \
-      --archive-dir "${PWD}/fork-archives"
-    echo "[INFO] Shared archives prepared; importing CSV-selected repos only"
-  fi
 ############################################
 # Initialize output CSV with Pending
 ############################################
@@ -901,7 +878,17 @@ while (( ${#QUEUE[@]} > 0 )) || (( ${#JOB_PIDS[@]} > 0 )); do
         rm -f "${log_file}.result"
       fi
 
-      if [[ "${result}" == "SUCCESS" ]]; then
+      if [[ "${result}" == "SUCCESS" && "$QUEUE_ONLY_POC" == "true" ]]; then
+        if [[ -s "${log_file}.migration_id" ]]; then
+          QUEUED_ITEMS+=("${repo_info}")
+          QUEUED_LOGS+=("${log_file}")
+          QUEUED_IDS+=("$(<"${log_file}.migration_id")")
+          update_repo_status_in_csv "${target_org}" "${target_repo}" "In Progress" "${log_file}"
+        else
+          FAILED+=("${repo_info}")
+          update_repo_status_in_csv "${target_org}" "${target_repo}" "Failure" "${log_file}"
+        fi
+      elif [[ "${result}" == "SUCCESS" ]]; then
         MIGRATED+=("${repo_info}")
         update_repo_status_in_csv "${target_org}" "${target_repo}" "Success" "${log_file}"
       else
@@ -918,10 +905,9 @@ while (( ${#QUEUE[@]} > 0 )) || (( ${#JOB_PIDS[@]} > 0 )); do
 done
 
 echo
-echo "[INFO] All migrations completed."
 total_repos=$(( $(wc -l < "${CSV_PATH}") - 1 ))
 SKIPPED_TOTAL=$(( ${#SKIPPED_LARGE[@]} + ${#SKIPPED_LFS[@]} ))
-echo "[SUMMARY] Total: ${total_repos} / Migrated: ${#MIGRATED[@]} / Failed: ${#FAILED[@]} / Skipped (large files): ${#SKIPPED_LARGE[@]} / Skipped (Git LFS): ${#SKIPPED_LFS[@]} / Not found in Bitbucket: ${#NOT_FOUND[@]}"
+
 
 if (( ${#NOT_FOUND[@]} > 0 )); then
   for item in "${NOT_FOUND[@]}"; do
@@ -929,6 +915,30 @@ if (( ${#NOT_FOUND[@]} > 0 )); then
     echo "::error::repos.csv entry '${pk}/${rs}' matches no repository in Bitbucket - nothing was migrated for it."
   done
 fi
+# POC: only after all queue submissions, monitor every ID to final state.
+# Never report QUEUED as Success. The workflow waits here before validation.
+if [[ "$QUEUE_ONLY_POC" == "true" ]]; then
+  printf 'migration_id,github_org,github_repo,status,log_file\n' > "${OUTPUT_CSV_PATH%.csv}_queue_monitor.csv"
+  for i in "${!QUEUED_IDS[@]}"; do
+    mid="${QUEUED_IDS[$i]}"
+    repo_info="${QUEUED_ITEMS[$i]}"
+    log_file="${QUEUED_LOGS[$i]}"
+    IFS=$'\t' read -r _pk _pn _rs target_org target_repo _vis <<< "$repo_info"
+    wait_log="${log_file}.wait"
+    echo "[INFO] Monitoring queued migration ${mid} for ${target_org}/${target_repo}"
+    if gh bbs2gh wait-for-migration --migration-id "$mid" --target-api-url "$TARGET_API_URL" > "$wait_log" 2>&1 && grep -q 'State: SUCCEEDED' "$wait_log"; then
+      final_status="Success"
+      MIGRATED+=("$repo_info")
+    else
+      final_status="Failure"
+      FAILED+=("$repo_info")
+    fi
+    update_repo_status_in_csv "$target_org" "$target_repo" "$final_status" "$wait_log"
+    printf '%s,%s,%s,%s,%s\n' "$mid" "$target_org" "$target_repo" "$final_status" "$wait_log" >> "${OUTPUT_CSV_PATH%.csv}_queue_monitor.csv"
+  done
+fi
+echo "[INFO] All migrations completed and monitored."
+echo "[SUMMARY] Total: ${total_repos} / Migrated: ${#MIGRATED[@]} / Failed: ${#FAILED[@]} / Skipped (large files): ${#SKIPPED_LARGE[@]} / Skipped (Git LFS): ${#SKIPPED_LFS[@]} / Not found in Bitbucket: ${#NOT_FOUND[@]}"
 echo "[INFO] Wrote migration results with Migration_Status column: ${OUTPUT_CSV_PATH}"
 
 if (( ${#SKIPPED_LARGE[@]} > 0 )); then
