@@ -1,6 +1,6 @@
 project-key,project-name,repo,github_org,github_repo,gh_repo_visibility
-BBSMIG,BBS Migration Demo,solar-system-b,prodasher-migration-demo,solar-system-b-mix,private
-BBSMIG,BBS Migration Demo,solar-system-c,prodasher-migration-demo,solar-system-c-mix,private
-BBSMIG,BBS Migration Demo,solar-system-d,prodasher-migration-demo,solar-system-d-mix,private
-BBSMIG,BBS Migration Demo,solar-system-e,prodasher-migration-demo,solar-system-e-mix,private
-PRAN,PranavTestDemo,solid-api_1208,prodasher-migration-demo,solid-api_2412-mix,private
+BBSMIG,BBS Migration Demo,lab8,prodasher-migration-demo,lab8_normal,private
+BBSMIG,BBS Migration Demo,Maven-Hello-World,prodasher-migration-demo,Maven-Hello-World_normal,private
+BBSMIG,BBS Migration Demo,my.portfolio.react.app,prodasher-migration-demo,my.portfolio.react.app.normal,private
+BBSMIG,BBS Migration Demo,solar-system,prodasher-migration-demo,solar-system-normal,private
+PRAN,PranavTestDemo,solid-api_1208,prodasher-migration-demo,solid-api_normal,private
