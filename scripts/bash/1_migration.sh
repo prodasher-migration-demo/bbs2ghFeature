@@ -450,7 +450,7 @@ migrate_repository() {
     # (jobs from other runs or other users count too). That refusal happens before anything is
     # exported or created on GitHub, so the repo waits and tries again.
     local -a queue_flag=()
-    if [[ "$QUEUE_ONLY_POC" == "true" ]]; then queue_flag=(--queue-only); fi
+    [[ "$QUEUE_ONLY_POC" == "true" ]] && queue_flag=(--queue-only)
     local attempt=0 log_lines
     while :; do
       log_lines=$(wc -l < "${log_file}")
@@ -494,12 +494,9 @@ migrate_repository() {
     if [[ "$QUEUE_ONLY_POC" == "true" ]]; then
       local mid
       mid=$(grep -Eo 'RM_[A-Za-z0-9_-]+' "${log_file}" | tail -n 1 || true)
-      if [[ -z "$mid" ]]; then
-        printf '[%s] [ERROR] Queue output did not contain an RM_ migration ID\n' "$(date)"
-        return 1
-      fi
+      [[ -n "$mid" ]] || { echo '[ERROR] Queue returned no migration ID'; return 1; }
       printf '%s\n' "$mid" > "${log_file}.migration_id"
-      printf '[%s] [QUEUED] Migration ID %s (final result pending)\n' "$(date)" "$mid"
+      printf '[QUEUED] %s (final outcome pending)\n' "$mid"
       return 0
     fi
     if ! grep -q "State: SUCCEEDED" "${log_file}"; then
@@ -527,6 +524,7 @@ MIGRATED=()
 QUEUED_ITEMS=()
 QUEUED_LOGS=()
 QUEUED_IDS=()
+UNKNOWN=()
 FAILED=()
 SKIPPED_LARGE=()
 SKIPPED_LFS=()
@@ -880,13 +878,13 @@ while (( ${#QUEUE[@]} > 0 )) || (( ${#JOB_PIDS[@]} > 0 )); do
 
       if [[ "${result}" == "SUCCESS" && "$QUEUE_ONLY_POC" == "true" ]]; then
         if [[ -s "${log_file}.migration_id" ]]; then
-          QUEUED_ITEMS+=("${repo_info}")
-          QUEUED_LOGS+=("${log_file}")
+          QUEUED_ITEMS+=("$repo_info")
+          QUEUED_LOGS+=("$log_file")
           QUEUED_IDS+=("$(<"${log_file}.migration_id")")
-          update_repo_status_in_csv "${target_org}" "${target_repo}" "In Progress" "${log_file}"
+          update_repo_status_in_csv "$target_org" "$target_repo" "In Progress" "$log_file"
         else
-          FAILED+=("${repo_info}")
-          update_repo_status_in_csv "${target_org}" "${target_repo}" "Failure" "${log_file}"
+          FAILED+=("$repo_info")
+          update_repo_status_in_csv "$target_org" "$target_repo" "Failure" "$log_file"
         fi
       elif [[ "${result}" == "SUCCESS" ]]; then
         MIGRATED+=("${repo_info}")
@@ -905,9 +903,41 @@ while (( ${#QUEUE[@]} > 0 )) || (( ${#JOB_PIDS[@]} > 0 )); do
 done
 
 echo
+# Queue-only POC: single report for every queued repository, finalized before summary.
+if [[ "$QUEUE_ONLY_POC" == "true" ]]; then
+  QUEUE_REPORT="${OUTPUT_CSV_PATH%.csv}_queue_monitor.csv"
+  printf 'project_key,bbs_repo,github_org,github_repo,migration_id,status,log_file\n' > "$QUEUE_REPORT"
+  for i in "${!QUEUED_IDS[@]}"; do
+    mid="${QUEUED_IDS[$i]}"; repo_info="${QUEUED_ITEMS[$i]}"; log_file="${QUEUED_LOGS[$i]}"
+    IFS=$'\t' read -r pk _pn rs gh_org gh_repo _vis <<< "$repo_info"
+    wait_log="${log_file}.wait"
+    echo "[INFO] Monitoring $mid for $gh_org/$gh_repo"
+    if gh bbs2gh wait-for-migration --migration-id "$mid" --target-api-url "$TARGET_API_URL" > "$wait_log" 2>&1; then
+      wait_rc=0
+    else
+      wait_rc=$?
+    fi
+    # The CLI's output format varies by version; only an explicit terminal state is authoritative.
+    if grep -Eiq 'State:[[:space:]]*SUCCEEDED|status:[[:space:]]*SUCCEEDED|migration RM_[A-Za-z0-9_-]+ succeeded|migration (completed|finished) successfully' "$wait_log"; then
+      final_status=Success
+      MIGRATED+=("$repo_info")
+    elif grep -Eiq 'State:[[:space:]]*(FAILED|FAILURE)|status:[[:space:]]*(FAILED|FAILURE)|migration (has )?failed' "$wait_log"; then
+      final_status=Failure
+      FAILED+=("$repo_info")
+    else
+      final_status=MonitoringError
+      UNKNOWN+=("$repo_info")
+      echo "::warning::Unable to confirm terminal status automatically for $gh_org/$gh_repo ($mid); wait exit=$wait_rc. Review $wait_log."
+    fi
+    update_repo_status_in_csv "$gh_org" "$gh_repo" "$final_status" "$wait_log"
+    printf '%s,%s,%s,%s,%s,%s,%s\n' "$pk" "$rs" "$gh_org" "$gh_repo" "$mid" "$final_status" "$wait_log" >> "$QUEUE_REPORT"
+  done
+  echo "[INFO] Queue report: $QUEUE_REPORT"
+fi
+echo "[INFO] All migrations completed."
 total_repos=$(( $(wc -l < "${CSV_PATH}") - 1 ))
 SKIPPED_TOTAL=$(( ${#SKIPPED_LARGE[@]} + ${#SKIPPED_LFS[@]} ))
-
+echo "[SUMMARY] Total: ${total_repos} / Migrated: ${#MIGRATED[@]} / Failed: ${#FAILED[@]} / Skipped (large files): ${#SKIPPED_LARGE[@]} / Skipped (Git LFS): ${#SKIPPED_LFS[@]} / Not found in Bitbucket: ${#NOT_FOUND[@]}"
 
 if (( ${#NOT_FOUND[@]} > 0 )); then
   for item in "${NOT_FOUND[@]}"; do
@@ -915,30 +945,6 @@ if (( ${#NOT_FOUND[@]} > 0 )); then
     echo "::error::repos.csv entry '${pk}/${rs}' matches no repository in Bitbucket - nothing was migrated for it."
   done
 fi
-# POC: only after all queue submissions, monitor every ID to final state.
-# Never report QUEUED as Success. The workflow waits here before validation.
-if [[ "$QUEUE_ONLY_POC" == "true" ]]; then
-  printf 'migration_id,github_org,github_repo,status,log_file\n' > "${OUTPUT_CSV_PATH%.csv}_queue_monitor.csv"
-  for i in "${!QUEUED_IDS[@]}"; do
-    mid="${QUEUED_IDS[$i]}"
-    repo_info="${QUEUED_ITEMS[$i]}"
-    log_file="${QUEUED_LOGS[$i]}"
-    IFS=$'\t' read -r _pk _pn _rs target_org target_repo _vis <<< "$repo_info"
-    wait_log="${log_file}.wait"
-    echo "[INFO] Monitoring queued migration ${mid} for ${target_org}/${target_repo}"
-    if gh bbs2gh wait-for-migration --migration-id "$mid" --target-api-url "$TARGET_API_URL" > "$wait_log" 2>&1 && grep -q 'State: SUCCEEDED' "$wait_log"; then
-      final_status="Success"
-      MIGRATED+=("$repo_info")
-    else
-      final_status="Failure"
-      FAILED+=("$repo_info")
-    fi
-    update_repo_status_in_csv "$target_org" "$target_repo" "$final_status" "$wait_log"
-    printf '%s,%s,%s,%s,%s\n' "$mid" "$target_org" "$target_repo" "$final_status" "$wait_log" >> "${OUTPUT_CSV_PATH%.csv}_queue_monitor.csv"
-  done
-fi
-echo "[INFO] All migrations completed and monitored."
-echo "[SUMMARY] Total: ${total_repos} / Migrated: ${#MIGRATED[@]} / Failed: ${#FAILED[@]} / Skipped (large files): ${#SKIPPED_LARGE[@]} / Skipped (Git LFS): ${#SKIPPED_LFS[@]} / Not found in Bitbucket: ${#NOT_FOUND[@]}"
 echo "[INFO] Wrote migration results with Migration_Status column: ${OUTPUT_CSV_PATH}"
 
 if (( ${#SKIPPED_LARGE[@]} > 0 )); then
@@ -963,7 +969,12 @@ if (( ${#MIGRATED[@]} == 0 && ${#FAILED[@]} == 0 && SKIPPED_TOTAL > 0 )); then
   echo "::notice::No migrations were attempted - all ${SKIPPED_TOTAL} repository(ies) were deliberately skipped (large files or Git LFS)."
   exit 0
 
-elif (( ${#MIGRATED[@]} == 0 )); then
+fi
+if [[ "$QUEUE_ONLY_POC" == "true" ]] && (( ${#UNKNOWN[@]} > 0 )); then
+  echo "::error::${#UNKNOWN[@]} queued migrations could not be verified because monitoring failed; do not requeue blindly."
+  exit 1
+fi
+if (( ${#MIGRATED[@]} == 0 )); then
   echo "::error::No repositories were migrated successfully (0 succeeded out of ${total_repos})."
   for item in ${FAILED[@]+"${FAILED[@]}"}; do
     IFS=$'\t' read -r pk _pn rs gh_org gh_repo _vis <<< "${item}"
