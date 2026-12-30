@@ -19,11 +19,11 @@ on:
         default: '3'
         type: choice
         options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
-        reuse_fork_archives:
-          description: "EXPERIMENTAL POC: export fork hierarchy once and reuse archive (default off)"
-          required: false
-          default: false
-          type: boolean
+      queue_only_poc:
+        description: "POC only: queue imports, then monitor all IDs before reporting success. Default keeps original flow."
+        required: false
+        default: false
+        type: boolean
       verbose:
         description: Enable verbose logging (sets VERBOSE=1 and uploads *.log artifacts if produced)
         required: false
@@ -173,7 +173,6 @@ jobs:
       - name: Run prechecks (0_prechecks.sh)
         shell: bash
         env:
-          REUSE_FORK_ARCHIVES: ${{ vars.REUSE_FORK_ARCHIVES || 'false' }}
           BBS_BASE_URL: ${{ needs.config.outputs.bbs_base_url }}
           BBS_PAT: ${{ secrets.BBS_PAT }}
           BBS_AUTH_TYPE: ${{ vars.BBS_AUTH_TYPE }}
@@ -234,8 +233,6 @@ jobs:
             bbs_pr_validation_output-*.csv
             bbs_open_prs-*.csv
             bbs_open_prs-*.md
-            fork-hierarchy-summary.md
-            fork-hierarchy-groups.tsv
           retention-days: 30
           if-no-files-found: warn
 
@@ -481,13 +478,6 @@ jobs:
             echo "LFS_REPOS_CSV=$lfs_list" >> "$GITHUB_ENV"
           fi
 
-      - name: Download fork grouping from prechecks (opt-in)
-        if: ${{ vars.REUSE_FORK_ARCHIVES == 'true' }}
-        uses: actions/download-artifact@v8
-        with:
-          name: bbs-prechecks-${{ github.run_id }}
-          path: ${{ runner.temp }}/bbs-fork-prechecks
-
       - name: Run migration (1_migration.sh)
         shell: bash
         working-directory: ${{ env.RUN_DIR }}
@@ -513,10 +503,8 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_BUCKET_NAME: ${{ secrets.AWS_BUCKET_NAME }}
           AWS_REGION: ${{ secrets.AWS_REGION }}
-          FORK_GROUP_FILE: ${{ runner.temp }}/bbs-fork-prechecks/fork-hierarchy-groups.tsv
-          REUSE_FORK_ARCHIVES: ${{ vars.REUSE_FORK_ARCHIVES || 'false' }}
-          BBS_PAT: ${{ secrets.BBS_PAT }}
           IN_MAX_CONCURRENT: ${{ inputs.max_concurrent }}
+          QUEUE_ONLY_POC: ${{ inputs.queue_only_poc }}
         run: |
           set -euo pipefail
           export GH_CONFIG_DIR="$RUNNER_TEMP/gh-dr"
@@ -529,14 +517,6 @@ jobs:
             --max-concurrent "${IN_MAX_CONCURRENT}" \
             --target-api-url "${TARGET_API_URL}"
 
-      - name: Remove local shared export archives
-        if: always()
-        shell: bash
-        run: |
-          if [[ -d "$RUN_DIR/fork-archives" ]]; then
-            rm -rf -- "$RUN_DIR/fork-archives"
-            echo "Removed local shared export archives after migration step."
-          fi
       - name: Upload migration logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -545,6 +525,8 @@ jobs:
           path: |
             ${{ env.RUN_DIR }}/migration-*.txt
             ${{ env.RUN_DIR }}/*.log
+            ${{ env.RUN_DIR }}/*.wait
+            ${{ env.RUN_DIR }}/*.migration_id
           retention-days: 90
           if-no-files-found: warn
 
