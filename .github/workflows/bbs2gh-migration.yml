@@ -20,7 +20,7 @@ on:
         type: choice
         options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
       queue_only_poc:
-        description: "POC only: queue imports, then monitor all IDs before reporting success. Default keeps original flow."
+        description: "POC: queue migrations and monitor IDs; unchecked uses original flow"
         required: false
         default: false
         type: boolean
@@ -547,7 +547,7 @@ jobs:
           IN_MIGRATE_LFS_REPOS: ${{ inputs.migrate_lfs_repos }}
         run: |
           set -euo pipefail
-          out_csv=$(ls -1t "$RUN_DIR"/repo_migration_output-*.csv 2>/dev/null | head -n 1 || true)
+          out_csv=$(find "$RUN_DIR" -maxdepth 1 -type f -name "repo_migration_output-*.csv" ! -name "*_queue_monitor.csv" -printf "%T@ %p\n" | sort -nr | head -n 1 | cut -d" " -f2- || true)
           waited=$(cat "$RUN_DIR"/migration-*.txt 2>/dev/null | grep -c '\[WAIT\] Bitbucket concurrent migration job limit' || true)
 
           {
@@ -569,7 +569,16 @@ jobs:
                 echo "- **Retries for Bitbucket's concurrent migration job limit**: ⏳ $waited (consider a lower max_concurrent)"
               fi
               echo
-              echo "**Repo-wise Results**"
+              queue_csv="${out_csv%.csv}_queue_monitor.csv"
+            if [[ -f "$queue_csv" ]]; then
+              echo "**Queue-only migration IDs and final statuses**"
+              echo
+              echo "| Source repo | GitHub repo | Migration ID | Status |"
+              echo "|-|-|-|-|"
+              awk -F',' 'NR>1 {printf("| `%s/%s` | `%s/%s` | `%s` | %s |\n",$1,$2,$3,$4,$5,$6)}' "$queue_csv"
+              echo
+            fi
+            echo "**Repo-wise Results**"
               echo
               echo "| Project Key | BBS Repo | GitHub Org | GitHub Repo | Status | Log |"
               echo "|-|-|-|-|-|-|"
